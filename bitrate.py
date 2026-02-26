@@ -2,7 +2,8 @@ import csv
 import json
 import math
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
 
 def _safe_float(value: Any) -> Optional[float]:
     try:
@@ -42,8 +43,10 @@ def _build_timed_units_from_frames(
     raw_frames: List[Dict[str, Any]],
     duration: float,
     fps: Optional[float],
-) -> List[Dict[str, float]]:
-    units: List[Dict[str, float]] = []
+) -> List[Tuple[float, float, float]]:
+    units: List[Tuple[float, float, float]] = []
+    has_out_of_order = False
+    prev_time = float("-inf")
 
     for frame in raw_frames:
         frame_time = _safe_float(frame.get("best_effort_timestamp_time"))
@@ -57,66 +60,74 @@ def _build_timed_units_from_frames(
         if frame_size < 0:
             continue
 
-        units.append(
-            {
-                "time": frame_time,
-                "size": frame_size,
-                "duration": _safe_float(frame.get("pkt_duration_time")) or 0.0,
-            }
-        )
-
-    units.sort(key=lambda x: x["time"])
+        frame_duration = _safe_float(frame.get("pkt_duration_time")) or 0.0
+        units.append((frame_time, frame_size, frame_duration))
+        if frame_time < prev_time:
+            has_out_of_order = True
+        prev_time = frame_time
 
     if not units:
         return units
 
-    default_duration = 1.0 / fps
+    if has_out_of_order:
+        units.sort(key=lambda x: x[0])
+    default_duration = (1.0 / fps) if fps and fps > 0 else 0.04
+    normalized_units: List[Tuple[float, float, float]] = []
 
     for idx, unit in enumerate(units):
-        unit_duration = unit["duration"]
+        unit_time, unit_size, unit_duration = unit
 
         if unit_duration <= 0:
             if idx + 1 < len(units):
-                unit_duration = max(0.0, units[idx + 1]["time"] - unit["time"])
+                unit_duration = max(0.0, units[idx + 1][0] - unit_time)
             else:
-                unit_duration = max(0.0, duration - unit["time"])
+                unit_duration = max(0.0, duration - unit_time)
 
         if unit_duration <= 0:
             unit_duration = default_duration
 
-        unit["duration"] = unit_duration
+        normalized_units.append((unit_time, unit_size, unit_duration))
 
-    return units
+    return normalized_units
 
 
 def _accumulate_bits_by_segment(
-    units: List[Dict[str, float]],
+    units: List[Tuple[float, float, float]],
     duration: float,
     segment_duration: float,
 ) -> List[float]:
-    
+    if duration <= 0 or segment_duration <= 0:
+        return []
+
     segment_count = int(math.ceil(duration / segment_duration))
     segment_bits = [0.0] * segment_count
+    seg_dur = segment_duration
+    dur = duration
+    eps = 1e-12
 
     for unit in units:
-        unit_start = unit["time"]
-        unit_end = unit_start + unit["duration"]
+        unit_start, unit_size, unit_duration = unit
+        unit_end = unit_start + unit_duration
 
         clipped_start = max(0.0, unit_start)
-        clipped_end = min(duration, unit_end)
+        clipped_end = min(dur, unit_end)
         clipped_duration = clipped_end - clipped_start
 
         if clipped_duration <= 0:
             continue
 
-        unit_bits = unit["size"] * 8.0
+        unit_bits = unit_size * 8.0
 
-        first_seg = int(clipped_start // segment_duration)
-        last_seg = min(int((clipped_end - 1e-12) // segment_duration), segment_count - 1)
+        first_seg = int(clipped_start // seg_dur)
+        last_seg = min(int((clipped_end - eps) // seg_dur), segment_count - 1)
+
+        if first_seg == last_seg:
+            segment_bits[first_seg] += unit_bits
+            continue
 
         for seg_idx in range(first_seg, last_seg + 1):
-            seg_start = seg_idx * segment_duration
-            seg_end = min(seg_start + segment_duration, duration)
+            seg_start = seg_idx * seg_dur
+            seg_end = min(seg_start + seg_dur, dur)
 
             overlap = min(clipped_end, seg_end) - max(clipped_start, seg_start)
             if overlap > 0:
@@ -125,23 +136,22 @@ def _accumulate_bits_by_segment(
     return segment_bits
 
 
-def extract_segment_bitrate(context, output_path):
-    video_path = context.video_path
-    step = context.segment_duration
+def extract_segment_bitrate(video_path: Path, step: float, output_dir: Path):
+    if step <= 0:
+        raise ValueError("step phai lon hon 0")
 
-    metadata_path = output_path / "Metadata.json"
+    metadata_path = output_dir / "metadata.json"
     with open(metadata_path, "r", encoding="utf-8") as file:
         metadata = json.load(file)
 
-    duration = metadata.get("container", {}).get("duration")
-    overall_bitrate = metadata.get("container", {}).get("overall_bitrate")
-    fps = metadata.get("video_stream", {}).get("fps_r")
+    duration = _safe_float(metadata.get("container", {}).get("duration")) or 0.0
+    overall_bitrate = _safe_float(metadata.get("container", {}).get("overall_bitrate")) or 0.0
+    fps = _safe_float(metadata.get("video_stream", {}).get("fps_r"))
     
     ffprobe_frames = _run_ffprobe(str(video_path))
     units = _build_timed_units_from_frames(
         ffprobe_frames.get("frames", []),
         duration,
-        step,
         fps,
     )
 
@@ -154,7 +164,7 @@ def extract_segment_bitrate(context, output_path):
         interval_seconds = max(0.0, end - start)
 
         bitrate_bps = bits / interval_seconds if interval_seconds > 0 else 0.0
-        bitrate_norm = round(bitrate_bps / overall_bitrate, 3)
+        bitrate_norm = round(bitrate_bps / overall_bitrate, 3) if overall_bitrate > 0 else 0.0
         segments.append(
             {
                 "segment": seg_idx + 1,
@@ -166,7 +176,7 @@ def extract_segment_bitrate(context, output_path):
             }
         )
 
-    csv_path = output_path / "bitrate_series.csv"
+    csv_path = output_dir / "bitrate_series.csv"
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as csv_file:
         writer = csv.DictWriter(
             csv_file,

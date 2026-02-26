@@ -28,12 +28,14 @@ def extract_metadata (video_path: Path, output_dir: Path):
     
     format_info = raw_metadata.get("format", {})
     video_stream = None
-    for s in raw_metadata.get("streams, []"):
-        if s.get("code_type") == "video":
+    for s in raw_metadata.get("streams", []):
+        if s.get("codec_type") == "video":
             video_stream = s
             break
+        
     if video_stream is None:
-        raise ValueError("Khong tim thay video stream!")
+        raise ValueError("Video khong co stream video !!")
+    
     
     def parase_fps(fps_str):
         if fps_str and "/" in fps_str:
@@ -53,6 +55,8 @@ def extract_metadata (video_path: Path, output_dir: Path):
     resolution = f"{width}*{heigh}" if width and heigh else None
     tags = format_info.get("tags", {})
     encoder = tags.get("encoder", "Unknown") if tags else "Unknown"
+    fps = parase_fps(video_stream.get("r_frame_rate"))
+    print(f"FPS : {fps}")
     
     metadata = {
         "container": {
@@ -68,14 +72,14 @@ def extract_metadata (video_path: Path, output_dir: Path):
         "video_stream": {
             "codec": video_stream.get("codec_name"),
             "resolution": resolution,
-            "fps_r": parase_fps(video_stream.get("r_frame_rate")),
+            "fps_r": fps,
             "fps_avg": parase_fps(video_stream.get("avg_frame_rate")),
             "time_base": video_stream.get("time_base"),
             "start_time": float(video_stream.get("start_time", 0)),
         }
     }
     
-    with open(metadata_file, "w", encoding="uft-8") as file:
+    with open(metadata_file, "w", encoding="utf-8") as file:
         json.dump(metadata, file, indent=4, ensure_ascii=False)
         
     return metadata_file

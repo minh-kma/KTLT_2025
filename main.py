@@ -1,55 +1,52 @@
+from tkinter import filedialog, Tk
 from pathlib import Path
-from tkinter import Tk, filedialog
-
+from bitrate import extract_segment_bitrate
 from metadata import extract_metadata
-from bitrate import compute_bitrate_segments
 from visualize import plot_bitrate
+import datetime
+from zoneinfo import ZoneInfo
 
-
-def select_video():
+def select_video_file():
     root = Tk()
     root.withdraw()
-    video_path = filedialog.askopenfilename(
-        title="Select video file",
-        filetypes=[("Video files", "*.mp4 *.mkv *.avi *.mov")]
+    file_path = filedialog.askopenfilename(
+        title="Select a video file",
+        filetypes=[("Video files", "*.mp4 *.avi *.mkv *.mov"), ("All files", "*.*")]
     )
     root.destroy()
-    return Path(video_path) if video_path else None
-
+    return file_path
 
 def main():
-    video_path = select_video()
-    if not video_path:
-        print("Không chọn video. Thoát chương trình.")
+    video_file = select_video_file()
+    if not video_file:
+        print("No video file selected")
         return
-
-    delta_t = float(input("Nhập Δt (giây cho mỗi segment): "))
-    downscale_factor = int(input("Nhập hệ số downscale (>=1): "))
-
-    output_dir = Path("output")
-    output_dir.mkdir(exist_ok=True)
-
-    print("[1] Trích xuất metadata...")
-    metadata_path = extract_metadata(video_path, output_dir)
-
-    print("[2] Tính bitrate theo segment...")
-    bitrate_csv = compute_bitrate_segments(
-        metadata_path,
-        delta_t,
-        output_dir
-    )
-
-    print("[3] Vẽ đồ thị bitrate...")
-    plot_path = plot_bitrate(
-        bitrate_csv,
-        downscale_factor,
-        output_dir
-    )
-
-    print("Hoàn tất pipeline.")
-    print(f"- CSV: {bitrate_csv}")
-    print(f"- Plot: {plot_path}")
-
+    
+    
+    now_utc = datetime.datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+    start_time = now_utc.strftime(format="%Y%m%d_%H%M%S")
+    output_dir = Path(f"output/resulfs_{start_time}({Path(video_file).name})")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    extract_metadata(video_path=video_file, output_dir=output_dir)
+    try:
+        segment_duration = float(input("Enter segment_duration in seconds: "))
+        if not isinstance(segment_duration, (int, float)) or segment_duration <= 0:
+            raise ValueError("Gia tri segment_duration khong hop le !")
+    except:
+        print("Enter a number. Please")
+        return
+    
+    
+    extract_segment_bitrate(video_path=video_file, step=segment_duration, output_dir=output_dir)
+    
+    csv_path = output_dir / "bitrate_series.csv"
+    downscale_factor = int(input("Enter downscale factor for plotting (e.g., 1 for no downscaling): "))
+    plot_bitrate(csv_path=csv_path, downscale_factor=downscale_factor, output_dir=output_dir)
+    
 
 if __name__ == "__main__":
     main()
+    
+  
+  
