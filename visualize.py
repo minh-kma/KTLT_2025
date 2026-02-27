@@ -23,7 +23,28 @@ def load_bitrate_csv(csv_path: Path):
     return segments, times, bitrate_norm, bitrate_kbps
 
 
-def downscale_series(x, y, factor: int):
+def load_gop_csv(csv_path: Path):
+    gops = []
+    start_times = []
+    gop_frames = []
+    keyframe_intervals = []
+
+    with open(csv_path, "r", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            gops.append(int(row["gop"]))
+            start_times.append(float(row["start(s)"]))
+            gop_frames.append(float(row["frames"]))
+            key_interval_raw = row.get("keyframe_interval(s)", "")
+            if key_interval_raw == "":
+                keyframe_intervals.append(np.nan)
+            else:
+                keyframe_intervals.append(float(key_interval_raw))
+
+    return gops, start_times, gop_frames, keyframe_intervals
+
+
+def downscale_series(x, y, factor: int, agg: str = "max"):
     
     if factor <= 1:
         return x, y
@@ -38,9 +59,26 @@ def downscale_series(x, y, factor: int):
             continue
 
         ds_x.append(chunk_x[0])
-        ds_y.append(max(chunk_y))
+        if agg == "mean":
+            ds_y.append(float(sum(chunk_y) / len(chunk_y)))
+        else:
+            ds_y.append(max(chunk_y))
 
     return ds_x, ds_y
+
+
+def _set_time_xticks(x_values):
+    if not x_values:
+        return
+
+    max_time = max(x_values)
+    if max_time <= 0:
+        return
+
+    target_ticks = 12
+    step = max(1, int(np.ceil(max_time / target_ticks)))
+    xticks = np.arange(0, max_time + step, step)
+    plt.xticks(xticks)
 
 
 def plot_bitrate(
@@ -51,7 +89,7 @@ def plot_bitrate(
     output_dir.mkdir(parents=True, exist_ok=True)
     output_img = output_dir / "bitrate_plot.png"
 
-    segments, times, bitrate_norm, _ = load_bitrate_csv(csv_path)
+    _segments, times, bitrate_norm, _ = load_bitrate_csv(csv_path)
 
     mean_value = statistics.mean(bitrate_norm)
 
@@ -59,7 +97,7 @@ def plot_bitrate(
         times, bitrate_norm, downscale_factor
     )
 
-    # Ước lượng độ rộng cột (Δt * downscale)
+
     if len(plot_x) > 1:
         bar_width = plot_x[1] - plot_x[0]
     else:
@@ -74,9 +112,7 @@ def plot_bitrate(
     )
     
 
-    max_time = max(plot_x) if plot_x else 0
-    xticks = np.arange(0, max_time + 1, 1)
-    plt.xticks(xticks)
+    _set_time_xticks(plot_x)
 
     # Mean line
     plt.axhline(

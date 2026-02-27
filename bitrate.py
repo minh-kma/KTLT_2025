@@ -21,7 +21,7 @@ def _run_ffprobe(video_path: str) -> Dict[str, Any]:
         "-select_streams", "v:0",
         "-show_frames",
         "-show_entries",
-        "frame=best_effort_timestamp_time,pkt_dts_time,pkt_duration_time,pkt_size",
+        "frame=best_effort_timestamp_time,pkt_dts_time,pkt_duration_time,pkt_size,pict_type,key_frame",
         "-of", "json",
         video_path,
     ]
@@ -91,6 +91,111 @@ def _build_timed_units_from_frames(
     return normalized_units
 
 
+def _build_gop_series(
+    raw_frames: List[Dict[str, Any]],
+    duration: float,
+) -> List[Dict[str, Any]]:
+    parsed_frames: List[Dict[str, Any]] = []
+    has_out_of_order = False
+    prev_time = float("-inf")
+
+    for frame in raw_frames:
+        frame_time = _safe_float(frame.get("best_effort_timestamp_time"))
+        if frame_time is None:
+            frame_time = _safe_float(frame.get("pkt_dts_time"))
+        if frame_time is None:
+            continue
+
+        frame_size = _safe_float(frame.get("pkt_size"))
+        frame_duration = _safe_float(frame.get("pkt_duration_time")) or 0.0
+        pict_type = str(frame.get("pict_type") or "").upper()
+        is_key = int(frame.get("key_frame") or 0) == 1 or pict_type == "I"
+
+        parsed_frames.append(
+            {
+                "time": frame_time,
+                "size": max(0.0, frame_size or 0.0),
+                "duration": frame_duration,
+                "pict_type": pict_type,
+                "is_key": is_key,
+            }
+        )
+
+        if frame_time < prev_time:
+            has_out_of_order = True
+        prev_time = frame_time
+
+    if not parsed_frames:
+        return []
+
+    if has_out_of_order:
+        parsed_frames.sort(key=lambda x: x["time"])
+
+    for idx, frame in enumerate(parsed_frames):
+        if frame["duration"] > 0:
+            continue
+        if idx + 1 < len(parsed_frames):
+            frame["duration"] = max(0.0, parsed_frames[idx + 1]["time"] - frame["time"])
+        else:
+            frame["duration"] = max(0.0, duration - frame["time"])
+        if frame["duration"] <= 0:
+            frame["duration"] = 0.04
+
+    key_indices = [i for i, f in enumerate(parsed_frames) if f["is_key"]]
+    if not key_indices:
+        key_indices = [0]
+    elif key_indices[0] != 0:
+        key_indices.insert(0, 0)
+
+    gop_rows: List[Dict[str, Any]] = []
+    previous_start: Optional[float] = None
+
+    for gop_idx, start_idx in enumerate(key_indices, start=1):
+        end_idx = key_indices[gop_idx] if gop_idx < len(key_indices) else len(parsed_frames)
+        gop_frames = parsed_frames[start_idx:end_idx]
+        if not gop_frames:
+            continue
+
+        start_time = gop_frames[0]["time"]
+        if gop_idx < len(key_indices):
+            end_time = parsed_frames[key_indices[gop_idx]]["time"]
+        else:
+            last = gop_frames[-1]
+            end_time = last["time"] + last["duration"]
+            if duration > 0:
+                end_time = min(end_time, duration)
+
+        gop_duration = max(0.0, end_time - start_time)
+        total_bits = sum(f["size"] * 8.0 for f in gop_frames)
+        bitrate_bps = total_bits / gop_duration if gop_duration > 0 else 0.0
+
+        i_count = sum(1 for f in gop_frames if f["pict_type"] == "I")
+        p_count = sum(1 for f in gop_frames if f["pict_type"] == "P")
+        b_count = sum(1 for f in gop_frames if f["pict_type"] == "B")
+        keyframe_interval = (start_time - previous_start) if previous_start is not None else ""
+
+        gop_rows.append(
+            {
+                "gop": gop_idx,
+                "start(s)": round(start_time, 3),
+                "end(s)": round(end_time, 3),
+                "duration(s)": round(gop_duration, 3),
+                "frames": len(gop_frames),
+                "keyframes": sum(1 for f in gop_frames if f["is_key"]),
+                "i_frames": i_count,
+                "p_frames": p_count,
+                "b_frames": b_count,
+                "bitrate(kbps)": f"{bitrate_bps / 1000.0:.3f}",
+                "keyframe_interval(s)": (
+                    f"{keyframe_interval:.3f}" if keyframe_interval != "" else ""
+                ),
+            }
+        )
+        previous_start = start_time
+
+    return gop_rows
+
+
 def _accumulate_bits_by_segment(
     units: List[Tuple[float, float, float]],
     duration: float,
@@ -149,8 +254,9 @@ def extract_segment_bitrate(video_path: Path, step: float, output_dir: Path):
     fps = _safe_float(metadata.get("video_stream", {}).get("fps_r"))
     
     ffprobe_frames = _run_ffprobe(str(video_path))
+    raw_frames = ffprobe_frames.get("frames", [])
     units = _build_timed_units_from_frames(
-        ffprobe_frames.get("frames", []),
+        raw_frames,
         duration,
         fps,
     )
@@ -191,3 +297,27 @@ def extract_segment_bitrate(video_path: Path, step: float, output_dir: Path):
         )
         writer.writeheader()
         writer.writerows(segments)
+
+    gop_rows = _build_gop_series(raw_frames, duration)
+    gop_csv_path = output_dir / "gop_series.csv"
+    with open(gop_csv_path, "w", newline="", encoding="utf-8-sig") as csv_file:
+        writer = csv.DictWriter(
+            csv_file,
+            fieldnames=[
+                "gop",
+                "start(s)",
+                "end(s)",
+                "duration(s)",
+                "frames",
+                "keyframes",
+                "i_frames",
+                "p_frames",
+                "b_frames",
+                "bitrate(kbps)",
+                "keyframe_interval(s)",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows(gop_rows)
+
+    return csv_path, gop_csv_path

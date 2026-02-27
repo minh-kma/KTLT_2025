@@ -21,14 +21,14 @@ def main():
     if not video_file:
         print("No video file selected")
         return
-    
+    video_path = Path(video_file)
     
     now_utc = datetime.datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
     start_time = now_utc.strftime(format="%Y%m%d_%H%M%S")
-    output_dir = Path(f"output/resulfs_{start_time}({Path(video_file).name})")
+    output_dir = Path(f"output/resulfs_{start_time}({video_path.name})")
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    extract_metadata(video_path=video_file, output_dir=output_dir)
+    extract_metadata(video_path=video_path, output_dir=output_dir)
     try:
         segment_duration = float(input("Enter segment_duration in seconds: "))
         if not isinstance(segment_duration, (int, float)) or segment_duration <= 0:
@@ -38,11 +38,21 @@ def main():
         return
     
     
-    extract_segment_bitrate(video_path=video_file, step=segment_duration, output_dir=output_dir)
-    
-    csv_path = output_dir / "bitrate_series.csv"
-    downscale_factor = int(input("Enter downscale factor for plotting (e.g., 1 for no downscaling): "))
-    plot_bitrate(csv_path=csv_path, downscale_factor=downscale_factor, output_dir=output_dir)
+    bitrate_csv_path, gop_csv_path = extract_segment_bitrate(
+        video_path=video_path,
+        step=segment_duration,
+        output_dir=output_dir,
+    )
+
+    try:
+        downscale_factor = int(input("Enter downscale factor for plotting (e.g., 1 for no downscaling): "))
+        if downscale_factor <= 0:
+            raise ValueError
+    except:
+        print("Enter an integer > 0. Please")
+        return
+
+    plot_bitrate(csv_path=bitrate_csv_path, downscale_factor=downscale_factor, output_dir=output_dir)
     
 
 if __name__ == "__main__":
