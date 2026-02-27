@@ -23,27 +23,6 @@ def load_bitrate_csv(csv_path: Path):
     return segments, times, bitrate_norm, bitrate_kbps
 
 
-def load_gop_csv(csv_path: Path):
-    gops = []
-    start_times = []
-    gop_frames = []
-    keyframe_intervals = []
-
-    with open(csv_path, "r", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            gops.append(int(row["gop"]))
-            start_times.append(float(row["start(s)"]))
-            gop_frames.append(float(row["frames"]))
-            key_interval_raw = row.get("keyframe_interval(s)", "")
-            if key_interval_raw == "":
-                keyframe_intervals.append(np.nan)
-            else:
-                keyframe_intervals.append(float(key_interval_raw))
-
-    return gops, start_times, gop_frames, keyframe_intervals
-
-
 def downscale_series(x, y, factor: int, agg: str = "max"):
     
     if factor <= 1:
