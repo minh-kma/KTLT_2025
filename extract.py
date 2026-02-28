@@ -43,10 +43,8 @@ def _build_timed_units_from_frames(
     raw_frames: List[Dict[str, Any]],
     duration: float,
     fps: Optional[float],
-) -> List[Tuple[float, float, float]]:
+):
     units: List[Tuple[float, float, float]] = []
-    has_out_of_order = False
-    prev_time = float("-inf")
 
     for frame in raw_frames:
         frame_time = _safe_float(frame.get("best_effort_timestamp_time"))
@@ -62,17 +60,12 @@ def _build_timed_units_from_frames(
 
         frame_duration = _safe_float(frame.get("pkt_duration_time")) or 0.0
         units.append((frame_time, frame_size, frame_duration))
-        if frame_time < prev_time:
-            has_out_of_order = True
-        prev_time = frame_time
 
     if not units:
         return units
 
-    if has_out_of_order:
-        units.sort(key=lambda x: x[0])
+    units.sort(key=lambda x: x[0])
     default_duration = (1.0 / fps) if fps and fps > 0 else 0.04
-    normalized_units: List[Tuple[float, float, float]] = []
 
     for idx, unit in enumerate(units):
         unit_time, unit_size, unit_duration = unit
@@ -86,18 +79,16 @@ def _build_timed_units_from_frames(
         if unit_duration <= 0:
             unit_duration = default_duration
 
-        normalized_units.append((unit_time, unit_size, unit_duration))
+        units[idx] = (unit_time, unit_size, unit_duration)
 
-    return normalized_units
+    return units
 
 
 def _build_gop_series(
     raw_frames: List[Dict[str, Any]],
     duration: float,
 ) -> List[Dict[str, Any]]:
-    parsed_frames: List[Dict[str, Any]] = []
-    has_out_of_order = False
-    prev_time = float("-inf")
+    frames: List[Dict[str, Any]] = []
 
     for frame in raw_frames:
         frame_time = _safe_float(frame.get("best_effort_timestamp_time"))
@@ -111,7 +102,7 @@ def _build_gop_series(
         pict_type = str(frame.get("pict_type") or "").upper()
         is_key = int(frame.get("key_frame") or 0) == 1 or pict_type == "I"
 
-        parsed_frames.append(
+        frames.append(
             {
                 "time": frame_time,
                 "size": max(0.0, frame_size or 0.0),
@@ -121,57 +112,53 @@ def _build_gop_series(
             }
         )
 
-        if frame_time < prev_time:
-            has_out_of_order = True
-        prev_time = frame_time
-
-    if not parsed_frames:
+    if not frames:
         return []
 
-    if has_out_of_order:
-        parsed_frames.sort(key=lambda x: x["time"])
+    frames.sort(key=lambda x: x["time"])
 
-    for idx, frame in enumerate(parsed_frames):
+    for idx, frame in enumerate(frames):
         if frame["duration"] > 0:
             continue
-        if idx + 1 < len(parsed_frames):
-            frame["duration"] = max(0.0, parsed_frames[idx + 1]["time"] - frame["time"])
+        if idx + 1 < len(frames):
+            frame["duration"] = max(0.0, frames[idx + 1]["time"] - frame["time"])
         else:
             frame["duration"] = max(0.0, duration - frame["time"])
         if frame["duration"] <= 0:
             frame["duration"] = 0.04
 
-    key_indices = [i for i, f in enumerate(parsed_frames) if f["is_key"]]
-    if not key_indices:
-        key_indices = [0]
-    elif key_indices[0] != 0:
-        key_indices.insert(0, 0)
-
     gop_rows: List[Dict[str, Any]] = []
     previous_start: Optional[float] = None
+    gop_idx = 1
+    start_idx = 0
+    frame_count = len(frames)
 
-    for gop_idx, start_idx in enumerate(key_indices, start=1):
-        end_idx = key_indices[gop_idx] if gop_idx < len(key_indices) else len(parsed_frames)
-        gop_frames = parsed_frames[start_idx:end_idx]
-        if not gop_frames:
+    for idx in range(1, frame_count + 1):
+        is_gop_boundary = idx == frame_count or frames[idx]["is_key"]
+        if not is_gop_boundary:
             continue
 
-        start_time = gop_frames[0]["time"]
-        if gop_idx < len(key_indices):
-            end_time = parsed_frames[key_indices[gop_idx]]["time"]
+        end_idx = idx
+        if end_idx <= start_idx:
+            continue
+
+        start_time = frames[start_idx]["time"]
+        if end_idx < frame_count:
+            end_time = frames[end_idx]["time"]
         else:
-            last = gop_frames[-1]
+            last = frames[end_idx - 1]
             end_time = last["time"] + last["duration"]
             if duration > 0:
                 end_time = min(end_time, duration)
 
         gop_duration = max(0.0, end_time - start_time)
-        total_bits = sum(f["size"] * 8.0 for f in gop_frames)
+        total_bits = sum(frames[i]["size"] * 8.0 for i in range(start_idx, end_idx))
         bitrate_bps = total_bits / gop_duration if gop_duration > 0 else 0.0
 
-        i_count = sum(1 for f in gop_frames if f["pict_type"] == "I")
-        p_count = sum(1 for f in gop_frames if f["pict_type"] == "P")
-        b_count = sum(1 for f in gop_frames if f["pict_type"] == "B")
+        i_count = sum(1 for i in range(start_idx, end_idx) if frames[i]["pict_type"] == "I")
+        p_count = sum(1 for i in range(start_idx, end_idx) if frames[i]["pict_type"] == "P")
+        b_count = sum(1 for i in range(start_idx, end_idx) if frames[i]["pict_type"] == "B")
+        key_count = sum(1 for i in range(start_idx, end_idx) if frames[i]["is_key"])
         keyframe_interval = (start_time - previous_start) if previous_start is not None else ""
 
         gop_rows.append(
@@ -180,8 +167,8 @@ def _build_gop_series(
                 "start(s)": round(start_time, 3),
                 "end(s)": round(end_time, 3),
                 "duration(s)": round(gop_duration, 3),
-                "frames": len(gop_frames),
-                "keyframes": sum(1 for f in gop_frames if f["is_key"]),
+                "frames": end_idx - start_idx,
+                "keyframes": key_count,
                 "i_frames": i_count,
                 "p_frames": p_count,
                 "b_frames": b_count,
@@ -192,6 +179,8 @@ def _build_gop_series(
             }
         )
         previous_start = start_time
+        start_idx = end_idx
+        gop_idx += 1
 
     return gop_rows
 

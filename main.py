@@ -1,6 +1,6 @@
 from tkinter import filedialog, Tk
 from pathlib import Path
-from bitrate import extract_segment_bitrate
+from extract import extract_segment_bitrate
 from metadata import extract_metadata
 from visualize import plot_bitrate
 import datetime
