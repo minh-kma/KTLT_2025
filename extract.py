@@ -134,7 +134,7 @@ def _build_gop_series(
     frame_count = len(frames)
 
     for idx in range(1, frame_count + 1):
-        is_gop_boundary = idx == frame_count or frames[idx]["is_key"]
+        is_gop_boundary = (idx == frame_count or frames[idx]["is_key"])
         if not is_gop_boundary:
             continue
 
@@ -146,10 +146,7 @@ def _build_gop_series(
         if end_idx < frame_count:
             end_time = frames[end_idx]["time"]
         else:
-            last = frames[end_idx - 1]
-            end_time = last["time"] + last["duration"]
-            if duration > 0:
-                end_time = min(end_time, duration)
+                end_time = duration
 
         gop_duration = max(0.0, end_time - start_time)
         total_bits = sum(frames[i]["size"] * 8.0 for i in range(start_idx, end_idx))
@@ -190,9 +187,7 @@ def _accumulate_bits_by_segment(
     duration: float,
     segment_duration: float,
 ) -> List[float]:
-    if duration <= 0 or segment_duration <= 0:
-        return []
-
+    
     segment_count = int(math.ceil(duration / segment_duration))
     segment_bits = [0.0] * segment_count
     seg_dur = segment_duration
